@@ -20,6 +20,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <packager/media/base/audio_stream_info.h>
 #include <packager/media/base/key_source.h>
 #include <packager/media/base/media_parser.h>
 #include <packager/media/base/media_sample.h>
@@ -261,6 +262,15 @@ TEST_F(MP4MediaParserTest, NON_FRAGMENTED_MP4) {
   ASSERT_TRUE(ParseMP4File("bear-640x360.mp4", 512));
   EXPECT_EQ(2u, num_streams_);
   EXPECT_EQ(201u, num_samples_);
+}
+
+TEST_F(MP4MediaParserTest, SeekPrerollFromRollDistance) {
+  // The audio track has a roll distance of -1 and 1024 PCM samples per frame.
+  ASSERT_TRUE(ParseMP4File("bear-640x360-vp9.mp4", 512));
+  ASSERT_EQ(2u, num_streams_);
+  ASSERT_EQ(kStreamAudio, stream_map_[2]->stream_type());
+  const auto& audio_info = static_cast<const AudioStreamInfo&>(*stream_map_[2]);
+  EXPECT_EQ(1024 * 1000000000ull / 44100, audio_info.seek_preroll_ns());
 }
 
 TEST_F(MP4MediaParserTest, CencWithoutDecryptionSource) {

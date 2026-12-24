@@ -10,8 +10,12 @@
 
 #include <gtest/gtest.h>
 
+#include <packager/media/base/audio_stream_info.h>
+#include <packager/media/base/fourccs.h>
 #include <packager/media/base/media_sample.h>
 #include <packager/media/base/muxer_options.h>
+#include <packager/media/base/stream_info.h>
+#include <packager/media/formats/mp4/box_definitions.h>
 #include <packager/status.h>
 
 namespace shaka {
@@ -45,6 +49,30 @@ class MP4MuxerTest : public ::testing::Test {
     EXPECT_TRUE(ComputeEditListOffset(pts, dts, &offset).ok());
     return offset;
   }
+
+  // Returns the roll distance signalled for a 48 kHz audio stream with the
+  // given preroll, whose first sample has the given duration.
+  int16_t RollDistance(int32_t time_scale,
+                       int64_t sample_duration,
+                       uint64_t seek_preroll_ns) {
+    const AudioStreamInfo stream_info(
+        /*track_id=*/1, time_scale, /*duration=*/0, kCodecOpus, "opus",
+        /*codec_config=*/nullptr, /*codec_config_size=*/0, /*sample_bits=*/16,
+        /*num_channels=*/2, /*sampling_frequency=*/48000, seek_preroll_ns,
+        /*codec_delay_ns=*/0, /*max_bitrate=*/0, /*avg_bitrate=*/0, "eng",
+        /*is_encrypted=*/false);
+    MuxerOptions options;
+    MP4Muxer muxer(options);
+    muxer.first_sample_duration_ = sample_duration;
+    Track track;
+    EXPECT_TRUE(muxer.GenerateAudioTrak(&stream_info, &track));
+    const auto& descriptions =
+        track.media.information.sample_table.sample_group_descriptions;
+    EXPECT_EQ(1u, descriptions.size());
+    EXPECT_EQ(FOURCC_roll, descriptions[0].grouping_type);
+    EXPECT_EQ(1u, descriptions[0].audio_roll_recovery_entries.size());
+    return descriptions[0].audio_roll_recovery_entries[0].roll_distance;
+  }
 };
 
 TEST_F(MP4MuxerTest, NoOffsetNonNegativePtsNeedsNoEditList) {
@@ -75,6 +103,18 @@ TEST_F(MP4MuxerTest, BFramesNegativePts) {
 TEST_F(MP4MuxerTest, PtsLessThanDtsFails) {
   int64_t offset = -1;
   EXPECT_FALSE(ComputeEditListOffset(/*pts=*/100, /*dts=*/200, &offset).ok());
+}
+
+TEST_F(MP4MuxerTest, RollDistanceIsInUnitsOfSamples) {
+  // Opus needs a preroll of 80 ms.
+  const uint64_t kPrerollNs = 80000000;
+  // 20 ms, 60 ms and 2.5 ms per sample.
+  EXPECT_EQ(-4, RollDistance(48000, 960, kPrerollNs));
+  EXPECT_EQ(-2, RollDistance(48000, 2880, kPrerollNs));
+  EXPECT_EQ(-32, RollDistance(48000, 120, kPrerollNs));
+  // The time scale may be different from the sampling frequency.
+  EXPECT_EQ(-4, RollDistance(1000000, 20000, kPrerollNs));
+  EXPECT_EQ(-4, RollDistance(1000000, 21000, kPrerollNs));
 }
 
 }  // namespace mp4
