@@ -52,11 +52,12 @@ class MP4MuxerTest : public ::testing::Test {
 
   // Returns the roll distance signalled for a 48 kHz audio stream with the
   // given preroll, whose first sample has the given duration.
-  int16_t RollDistance(int32_t time_scale,
+  int16_t RollDistance(Codec codec,
+                       int32_t time_scale,
                        int64_t sample_duration,
                        uint64_t seek_preroll_ns) {
     const AudioStreamInfo stream_info(
-        /*track_id=*/1, time_scale, /*duration=*/0, kCodecOpus, "opus",
+        /*track_id=*/1, time_scale, /*duration=*/0, codec, "codec",
         /*codec_config=*/nullptr, /*codec_config_size=*/0, /*sample_bits=*/16,
         /*num_channels=*/2, /*sampling_frequency=*/48000, seek_preroll_ns,
         /*codec_delay_ns=*/0, /*max_bitrate=*/0, /*avg_bitrate=*/0, "eng",
@@ -106,15 +107,42 @@ TEST_F(MP4MuxerTest, PtsLessThanDtsFails) {
 }
 
 TEST_F(MP4MuxerTest, RollDistanceIsInUnitsOfSamples) {
-  // Opus needs a preroll of 80 ms.
   const uint64_t kPrerollNs = 80000000;
-  // 20 ms, 60 ms and 2.5 ms per sample.
-  EXPECT_EQ(-4, RollDistance(48000, 960, kPrerollNs));
-  EXPECT_EQ(-2, RollDistance(48000, 2880, kPrerollNs));
-  EXPECT_EQ(-32, RollDistance(48000, 120, kPrerollNs));
+  EXPECT_EQ(-4, RollDistance(kCodecAAC, 48000, 1024, kPrerollNs));
+  EXPECT_EQ(-2, RollDistance(kCodecAAC, 48000, 2048, kPrerollNs));
   // The time scale may be different from the sampling frequency.
-  EXPECT_EQ(-4, RollDistance(1000000, 20000, kPrerollNs));
-  EXPECT_EQ(-4, RollDistance(1000000, 21000, kPrerollNs));
+  EXPECT_EQ(-4, RollDistance(kCodecAAC, 1000000, 21333, kPrerollNs));
+}
+
+TEST_F(MP4MuxerTest, RollDistanceCoversOpusPreroll) {
+  const uint64_t kPrerollNs = 80000000;
+  // An Opus packet has 1 to 48 frames of 2.5 ms, i.e. it is up to 120 ms.
+  for (int frames = 1; frames <= 48; ++frames) {
+    SCOPED_TRACE(frames);
+    // 80 ms is 32 frames.
+    const int expected = -((32 + frames - 1) / frames);
+    EXPECT_EQ(expected,
+              RollDistance(kCodecOpus, 48000, 120 * frames, kPrerollNs));
+    // Durations from WebM can be off by 1 ms.
+    for (int error_us : {-1000, 0, 1000}) {
+      EXPECT_EQ(expected, RollDistance(kCodecOpus, 1000000,
+                                       2500 * frames + error_us, kPrerollNs));
+    }
+  }
+}
+
+TEST_F(MP4MuxerTest, RollDistanceWithUnknownSampleDuration) {
+  const uint64_t kPrerollNs = 80000000;
+  EXPECT_EQ(-1, RollDistance(kCodecAAC, 48000, 0, kPrerollNs));
+  EXPECT_EQ(-1, RollDistance(kCodecAAC, 48000, -1, kPrerollNs));
+  // The shortest packets need the largest roll distance.
+  EXPECT_EQ(-32, RollDistance(kCodecOpus, 48000, 0, kPrerollNs));
+}
+
+TEST_F(MP4MuxerTest, RollDistanceIsLimited) {
+  const uint64_t kSampleNs = 1000000;
+  EXPECT_EQ(-32767, RollDistance(kCodecAAC, 1000, 1, 32767 * kSampleNs));
+  EXPECT_EQ(-32767, RollDistance(kCodecAAC, 1000, 1, 40000 * kSampleNs));
 }
 
 }  // namespace mp4

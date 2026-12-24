@@ -165,17 +165,27 @@ void GenerateSinf(FourCC old_type,
 // The roll distance is expressed in sample units and always takes negative
 // values. A sample here is an ISO-BMFF sample, i.e. an audio frame / packet and
 // not a PCM sample. |sample_duration| is in units of |time_scale|.
-int16_t GetRollDistance(uint64_t seek_preroll_ns,
+int16_t GetRollDistance(Codec codec,
+                        uint64_t seek_preroll_ns,
                         int32_t time_scale,
                         int64_t sample_duration) {
   const uint64_t kNanosecondsPerSecond = 1000000000;
+  const uint64_t kMinOpusFrameNs = 2500000;
   const uint64_t kMaxRollDistance = std::numeric_limits<int16_t>::max();
-  if (sample_duration <= 0) {
+  const uint64_t preroll = seek_preroll_ns * time_scale;
+  uint64_t duration =
+      kNanosecondsPerSecond * std::max<int64_t>(sample_duration, 0);
+  if (codec == kCodecOpus) {
+    // Opus packets are multiples of 2.5 ms (RFC 6716 Section 3). Durations
+    // from WebM can be off by 1 ms, so round to the closest multiple.
+    const uint64_t min_duration = kMinOpusFrameNs * time_scale;
+    const uint64_t num_frames = (duration + min_duration / 2) / min_duration;
+    duration = std::max<uint64_t>(num_frames, 1) * min_duration;
+  }
+  if (duration == 0) {
     LOG(WARNING) << "Unknown sample duration. Assuming a roll distance of -1.";
     return -1;
   }
-  const uint64_t preroll = seek_preroll_ns * time_scale;
-  const uint64_t duration = kNanosecondsPerSecond * sample_duration;
   // Round up as the samples need to cover the whole preroll.
   const uint64_t num_samples = (preroll + duration - 1) / duration;
   return -static_cast<int16_t>(std::min(num_samples, kMaxRollDistance));
@@ -665,8 +675,8 @@ bool MP4Muxer::GenerateAudioTrak(const AudioStreamInfo* audio_info,
     sample_group_description.grouping_type = FOURCC_roll;
     sample_group_description.audio_roll_recovery_entries.resize(1);
     sample_group_description.audio_roll_recovery_entries[0].roll_distance =
-        GetRollDistance(audio_info->seek_preroll_ns(), audio_info->time_scale(),
-                        first_sample_duration_);
+        GetRollDistance(audio_info->codec(), audio_info->seek_preroll_ns(),
+                        audio_info->time_scale(), first_sample_duration_);
     // sample to group box is not allowed in the init segment per CMAF
     // specification. It is put in the fragment instead.
   }
