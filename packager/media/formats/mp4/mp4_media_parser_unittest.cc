@@ -20,12 +20,17 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <packager/media/base/audio_stream_info.h>
+#include <packager/media/base/buffer_writer.h>
+#include <packager/media/base/fourccs.h>
 #include <packager/media/base/key_source.h>
 #include <packager/media/base/media_parser.h>
 #include <packager/media/base/media_sample.h>
 #include <packager/media/base/raw_key_source.h>
 #include <packager/media/base/stream_info.h>
 #include <packager/media/base/video_stream_info.h>
+#include <packager/media/codecs/es_descriptor.h>
+#include <packager/media/formats/mp4/box_definitions.h>
 #include <packager/media/test/test_data_util.h>
 #include <packager/status.h>
 
@@ -126,6 +131,71 @@ class MP4MediaParserTest : public testing::Test {
       return false;
 
     return AppendDataInPieces(buffer.data(), buffer.size(), append_bytes);
+  }
+
+  // Returns the seek preroll parsed from a 'moov' box with a 48 kHz audio
+  // track, or 0 if the box is rejected. A sample duration of 0 means that it is
+  // not available in that box.
+  uint64_t SeekPrerollNs(FourCC format,
+                         uint32_t timescale,
+                         int16_t roll_distance,
+                         uint32_t stts_duration,
+                         uint32_t trex_duration) {
+    const uint32_t kTrackId = 1;
+    const uint32_t kSamplingFrequency = 48000;
+
+    AudioSampleEntry entry;
+    entry.format = format;
+    entry.samplerate = kSamplingFrequency;
+    if (format == FOURCC_Opus) {
+      entry.dops.opus_identification_header = {
+          'O', 'p', 'u', 's', 'H', 'e', 'a', 'd', 1, 2,
+          0,   0,   0,   0,   0,   0,   0,   0,   0};
+    } else {
+      DecoderConfigDescriptor* decoder_config =
+          entry.esds.es_descriptor.mutable_decoder_config_descriptor();
+      decoder_config->set_object_type(ObjectType::kISO_14496_3);
+      // AAC-LC, 48 kHz, stereo.
+      decoder_config->mutable_decoder_specific_info_descriptor()->set_data(
+          {0x11, 0x90});
+    }
+
+    Movie moov;
+    moov.header.timescale = kSamplingFrequency;
+    moov.tracks.resize(1);
+    Track& track = moov.tracks[0];
+    track.header.track_id = kTrackId;
+    track.media.header.timescale = timescale;
+    SampleTable& sample_table = track.media.information.sample_table;
+    sample_table.description.type = kAudio;
+    sample_table.description.audio_entries.push_back(entry);
+    sample_table.sample_group_descriptions.resize(1);
+    SampleGroupDescription& roll = sample_table.sample_group_descriptions[0];
+    roll.grouping_type = FOURCC_roll;
+    roll.audio_roll_recovery_entries.resize(1);
+    roll.audio_roll_recovery_entries[0].roll_distance = roll_distance;
+    if (stts_duration > 0) {
+      // Only the duration matters, so there is no need to add samples.
+      sample_table.decoding_time_to_sample.decoding_time = {
+          {/*sample_count=*/0, stts_duration}};
+    }
+    // The first entry is for another track and should not be used.
+    moov.extends.tracks.resize(2);
+    moov.extends.tracks[0].track_id = kTrackId + 1;
+    moov.extends.tracks[0].default_sample_duration = 1;
+    moov.extends.tracks[1].track_id = kTrackId;
+    moov.extends.tracks[1].default_sample_description_index = 1;
+    moov.extends.tracks[1].default_sample_duration = trex_duration;
+
+    BufferWriter buffer;
+    moov.Write(&buffer);
+    InitializeParser(nullptr);
+    if (!AppendData(buffer.Buffer(), buffer.Size()) ||
+        stream_map_.count(kTrackId) == 0) {
+      return 0;
+    }
+    return static_cast<const AudioStreamInfo&>(*stream_map_[kTrackId])
+        .seek_preroll_ns();
   }
 };
 
@@ -261,6 +331,42 @@ TEST_F(MP4MediaParserTest, NON_FRAGMENTED_MP4) {
   ASSERT_TRUE(ParseMP4File("bear-640x360.mp4", 512));
   EXPECT_EQ(2u, num_streams_);
   EXPECT_EQ(201u, num_samples_);
+}
+
+TEST_F(MP4MediaParserTest, SeekPrerollFromSttsDuration) {
+  // HE-AAC has 2048 PCM samples per frame.
+  EXPECT_EQ(2 * 2048 * 1000000000ull / 48000,
+            SeekPrerollNs(FOURCC_mp4a, /*timescale=*/48000,
+                          /*roll_distance=*/-2, /*stts_duration=*/2048,
+                          /*trex_duration=*/0));
+}
+
+TEST_F(MP4MediaParserTest, SeekPrerollFromTrexDuration) {
+  EXPECT_EQ(2 * 2048 * 1000000000ull / 48000,
+            SeekPrerollNs(FOURCC_mp4a, /*timescale=*/48000,
+                          /*roll_distance=*/-2, /*stts_duration=*/0,
+                          /*trex_duration=*/2048));
+}
+
+TEST_F(MP4MediaParserTest, SeekPrerollWithUnknownDuration) {
+  EXPECT_EQ(2 * 1024 * 1000000000ull / 48000,
+            SeekPrerollNs(FOURCC_mp4a, /*timescale=*/48000,
+                          /*roll_distance=*/-2, /*stts_duration=*/0,
+                          /*trex_duration=*/0));
+}
+
+TEST_F(MP4MediaParserTest, SeekPrerollFromOldOpusRollDistance) {
+  // Old packager versions wrote the roll distance in PCM samples.
+  EXPECT_EQ(80000000u, SeekPrerollNs(FOURCC_Opus, /*timescale=*/1000000,
+                                     /*roll_distance=*/-3840,
+                                     /*stts_duration=*/0,
+                                     /*trex_duration=*/20000));
+}
+
+TEST_F(MP4MediaParserTest, RollDistanceWithZeroTimescaleFails) {
+  EXPECT_EQ(0u, SeekPrerollNs(FOURCC_Opus, /*timescale=*/0,
+                              /*roll_distance=*/-4, /*stts_duration=*/960,
+                              /*trex_duration=*/0));
 }
 
 TEST_F(MP4MediaParserTest, CencWithoutDecryptionSource) {
