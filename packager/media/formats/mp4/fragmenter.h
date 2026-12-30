@@ -8,6 +8,7 @@
 #define PACKAGER_MEDIA_FORMATS_MP4_FRAGMENTER_H_
 
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <vector>
 
@@ -29,6 +30,10 @@ namespace mp4 {
 struct SegmentReference;
 struct TrackFragment;
 
+/// @return The duration of an Opus packet in frames of 2.5 ms, at least 1.
+///         Rounded, as durations from WebM can be off by 1 ms.
+int64_t GetNumOpusFrames(int64_t duration, int32_t time_scale);
+
 /// Fragmenter is responsible for the generation of MP4 fragments, i.e. 'traf'
 /// box and corresponding 'mdat' box.
 class Fragmenter {
@@ -37,9 +42,12 @@ class Fragmenter {
   /// @param traf points to a TrackFragment box.
   /// @param edit_list_offset is the edit list offset that is encoded in Edit
   ///        List. It should be 0 if there is no EditList.
+  /// @param track_roll_distance is the roll distance in the sample group
+  ///        description of the track. It should be 0 if there is none.
   Fragmenter(std::shared_ptr<const StreamInfo> info,
              TrackFragment* traf,
-             int64_t edit_list_offset);
+             int64_t edit_list_offset,
+             int16_t track_roll_distance);
 
   ~Fragmenter();
 
@@ -85,13 +93,23 @@ class Fragmenter {
 
  private:
   Status FinalizeFragmentForEncryption();
+  // Get the roll distance of the next sample, which has the given duration.
+  int16_t GetNextRollDistance(int64_t duration);
+  // Add the 'roll' sample groups for the samples in the current fragment.
+  void AddRollGroups();
   // Check if the current fragment starts with SAP.
   bool StartsWithSAP() const;
 
   std::shared_ptr<const StreamInfo> stream_info_;
   TrackFragment* traf_ = nullptr;
   int64_t edit_list_offset_ = 0;
-  int64_t seek_preroll_ = 0;
+  const int16_t track_roll_distance_;
+  // For Opus, the durations of the latest packets in the track, just enough to
+  // cover the seek preroll, and their sum. In frames of 2.5 ms.
+  std::deque<int64_t> preroll_packets_;
+  int64_t preroll_frames_ = 0;
+  // The roll distance of every sample in the current fragment.
+  std::vector<int16_t> roll_distances_;
   bool fragment_initialized_ = false;
   bool fragment_finalized_ = false;
   int64_t fragment_duration_ = 0;

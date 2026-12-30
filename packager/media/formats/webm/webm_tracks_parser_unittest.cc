@@ -19,6 +19,7 @@
 #include <packager/media/base/timestamp.h>
 #include <packager/media/base/video_stream_info.h>
 #include <packager/media/formats/webm/tracks_builder.h>
+#include <packager/media/formats/webm/webm_audio_client.h>
 #include <packager/media/formats/webm/webm_constants.h>
 
 using ::testing::_;
@@ -208,6 +209,22 @@ TEST_F(WebMTracksParserTest, HighTrackUID) {
 
   std::unique_ptr<WebMTracksParser> parser(new WebMTracksParser(true));
   EXPECT_GT(parser->Parse(&buf[0], static_cast<int>(buf.size())), 0);
+}
+
+TEST_F(WebMTracksParserTest, OpusSeekPrerollIsAtLeast80Ms) {
+  auto seek_preroll_ns = [](const std::string& codec_id, int64_t value) {
+    WebMAudioClient client;
+    WebMParserClient& parser_client = client;
+    EXPECT_TRUE(parser_client.OnFloat(kWebMIdSamplingFrequency, 48000));
+    return client
+        .GetAudioStreamInfo(1, codec_id, {}, value, /*codec_delay=*/-1, "",
+                            /*is_encrypted=*/false)
+        ->seek_preroll_ns();
+  };
+  EXPECT_EQ(80000000u, seek_preroll_ns("A_OPUS", -1));
+  EXPECT_EQ(80000000u, seek_preroll_ns("A_OPUS", 0));
+  EXPECT_EQ(160000000u, seek_preroll_ns("A_OPUS", 160000000));
+  EXPECT_EQ(0u, seek_preroll_ns("A_VORBIS", -1));
 }
 
 }  // namespace media

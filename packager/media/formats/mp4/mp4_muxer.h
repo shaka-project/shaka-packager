@@ -79,6 +79,7 @@ class MP4Muxer : public Muxer {
   // Assumes single stream (multiplexed a/v not supported yet).
   bool to_be_initialized_ = true;
   std::optional<int64_t> edit_list_offset_;
+  int64_t first_sample_duration_ = 0;
 
   std::unique_ptr<Segmenter> segmenter_;
 

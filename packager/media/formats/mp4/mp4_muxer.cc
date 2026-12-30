@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -34,6 +35,7 @@
 #include <packager/media/codecs/es_descriptor.h>
 #include <packager/media/event/muxer_listener.h>
 #include <packager/media/formats/mp4/box_definitions.h>
+#include <packager/media/formats/mp4/fragmenter.h>
 #include <packager/media/formats/mp4/low_latency_segment_segmenter.h>
 #include <packager/media/formats/mp4/multi_segment_segmenter.h>
 #include <packager/media/formats/mp4/single_segment_segmenter.h>
@@ -162,13 +164,29 @@ void GenerateSinf(FourCC old_type,
 }
 
 // The roll distance is expressed in sample units and always takes negative
-// values.
-int16_t GetRollDistance(uint64_t seek_preroll_ns, uint32_t sampling_frequency) {
-  const double kNanosecondsPerSecond = 1000000000;
-  const double preroll_in_samples =
-      seek_preroll_ns / kNanosecondsPerSecond * sampling_frequency;
-  // Round to closest integer.
-  return -static_cast<int16_t>(preroll_in_samples + 0.5);
+// values. A sample here is an ISO-BMFF sample, i.e. an audio frame / packet and
+// not a PCM sample. |sample_duration| is in units of |time_scale|.
+int16_t GetRollDistance(Codec codec,
+                        uint64_t seek_preroll_ns,
+                        int32_t time_scale,
+                        int64_t sample_duration) {
+  const uint64_t kNanosecondsPerSecond = 1000000000;
+  const uint64_t kOpusFrameNs = 2500000;
+  const uint64_t kMaxRollDistance = std::numeric_limits<int16_t>::max();
+  const uint64_t preroll = seek_preroll_ns * time_scale;
+  uint64_t duration =
+      kNanosecondsPerSecond * std::max<int64_t>(sample_duration, 0);
+  if (codec == kCodecOpus) {
+    duration = GetNumOpusFrames(sample_duration, time_scale) * kOpusFrameNs *
+               time_scale;
+  }
+  if (duration == 0) {
+    LOG(WARNING) << "Unknown sample duration. Assuming a roll distance of -1.";
+    return -1;
+  }
+  // Round up as the samples need to cover the whole preroll.
+  const uint64_t num_samples = (preroll + duration - 1) / duration;
+  return -static_cast<int16_t>(std::min(num_samples, kMaxRollDistance));
 }
 
 }  // namespace
@@ -206,6 +224,7 @@ Status MP4Muxer::Finalize() {
 Status MP4Muxer::AddMediaSample(size_t stream_id, const MediaSample& sample) {
   if (to_be_initialized_) {
     RETURN_IF_ERROR(UpdateEditListOffsetFromSample(sample));
+    first_sample_duration_ = sample.duration();
     RETURN_IF_ERROR(DelayInitializeMuxer());
     to_be_initialized_ = false;
   }
@@ -654,7 +673,8 @@ bool MP4Muxer::GenerateAudioTrak(const AudioStreamInfo* audio_info,
     sample_group_description.grouping_type = FOURCC_roll;
     sample_group_description.audio_roll_recovery_entries.resize(1);
     sample_group_description.audio_roll_recovery_entries[0].roll_distance =
-        GetRollDistance(audio_info->seek_preroll_ns(), audio.samplerate);
+        GetRollDistance(audio_info->codec(), audio_info->seek_preroll_ns(),
+                        audio_info->time_scale(), first_sample_duration_);
     // sample to group box is not allowed in the init segment per CMAF
     // specification. It is put in the fragment instead.
   }

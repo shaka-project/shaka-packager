@@ -4,6 +4,7 @@
 
 #include <packager/media/formats/webm/webm_audio_client.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <ios>
@@ -20,6 +21,8 @@
 namespace {
 // Timestamps are represented in double in WebM. Convert to int64_t in us.
 const int32_t kWebMTimeScale = 1000000;
+// The amount of preroll needed by Opus. See RFC 7845 Section 4.6.
+const int64_t kOpusSeekPrerollNs = 80000000;
 }  // namespace
 
 namespace shaka {
@@ -67,6 +70,8 @@ std::shared_ptr<AudioStreamInfo> WebMAudioClient::GetAudioStreamInfo(
   // spec: http://tools.ietf.org/html/draft-terriberry-oggopus-01#page-11
   if (audio_codec == kCodecOpus) {
     sampling_frequency = 48000;
+    // SeekPreRoll is optional and not every writer sets it.
+    seek_preroll = std::max(seek_preroll, kOpusSeekPrerollNs);
   }
 
   const uint8_t* codec_config = NULL;
