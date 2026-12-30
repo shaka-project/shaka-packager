@@ -33,7 +33,7 @@ class WebMAudioClient : public WebMParserClient {
   /// @param codec_private contains codec specific data.
   /// @param seek_preroll indicates seek preroll in nanoseconds. A negative
   ///        value means that the value is not set; in this case, a default
-  ///        value of 0 is used.
+  ///        value of 0 is used. Opus always gets at least 80 ms.
   /// @param codec delay indicates codec delay in nanoseconds. A negative
   ///        value means that the value is not set; in this case, a default
   ///        value of 0 is used.
