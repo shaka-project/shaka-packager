@@ -65,6 +65,7 @@ target_link_libraries(mp4_unittest
   test_data_util
   absl::flags
   media_event
+  media_handler_test_base
   mp4
   gmock
   gtest

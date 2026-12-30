@@ -35,6 +35,7 @@
 #include <packager/media/codecs/es_descriptor.h>
 #include <packager/media/event/muxer_listener.h>
 #include <packager/media/formats/mp4/box_definitions.h>
+#include <packager/media/formats/mp4/fragmenter.h>
 #include <packager/media/formats/mp4/low_latency_segment_segmenter.h>
 #include <packager/media/formats/mp4/multi_segment_segmenter.h>
 #include <packager/media/formats/mp4/single_segment_segmenter.h>
@@ -170,17 +171,14 @@ int16_t GetRollDistance(Codec codec,
                         int32_t time_scale,
                         int64_t sample_duration) {
   const uint64_t kNanosecondsPerSecond = 1000000000;
-  const uint64_t kMinOpusFrameNs = 2500000;
+  const uint64_t kOpusFrameNs = 2500000;
   const uint64_t kMaxRollDistance = std::numeric_limits<int16_t>::max();
   const uint64_t preroll = seek_preroll_ns * time_scale;
   uint64_t duration =
       kNanosecondsPerSecond * std::max<int64_t>(sample_duration, 0);
   if (codec == kCodecOpus) {
-    // Opus packets are multiples of 2.5 ms (RFC 6716 Section 3). Durations
-    // from WebM can be off by 1 ms, so round to the closest multiple.
-    const uint64_t min_duration = kMinOpusFrameNs * time_scale;
-    const uint64_t num_frames = (duration + min_duration / 2) / min_duration;
-    duration = std::max<uint64_t>(num_frames, 1) * min_duration;
+    duration = GetNumOpusFrames(sample_duration, time_scale) * kOpusFrameNs *
+               time_scale;
   }
   if (duration == 0) {
     LOG(WARNING) << "Unknown sample duration. Assuming a roll distance of -1.";

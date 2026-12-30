@@ -138,7 +138,7 @@ class MP4MediaParserTest : public testing::Test {
   // not available in that box.
   uint64_t SeekPrerollNs(FourCC format,
                          uint32_t timescale,
-                         int16_t roll_distance,
+                         const std::vector<int16_t>& roll_distances,
                          uint32_t stts_duration,
                          uint32_t trex_duration) {
     const uint32_t kTrackId = 1;
@@ -169,11 +169,13 @@ class MP4MediaParserTest : public testing::Test {
     SampleTable& sample_table = track.media.information.sample_table;
     sample_table.description.type = kAudio;
     sample_table.description.audio_entries.push_back(entry);
-    sample_table.sample_group_descriptions.resize(1);
-    SampleGroupDescription& roll = sample_table.sample_group_descriptions[0];
-    roll.grouping_type = FOURCC_roll;
-    roll.audio_roll_recovery_entries.resize(1);
-    roll.audio_roll_recovery_entries[0].roll_distance = roll_distance;
+    if (!roll_distances.empty()) {
+      SampleGroupDescription roll;
+      roll.grouping_type = FOURCC_roll;
+      for (int16_t roll_distance : roll_distances)
+        roll.audio_roll_recovery_entries.push_back({roll_distance});
+      sample_table.sample_group_descriptions.push_back(roll);
+    }
     if (stts_duration > 0) {
       // Only the duration matters, so there is no need to add samples.
       sample_table.decoding_time_to_sample.decoding_time = {
@@ -337,35 +339,48 @@ TEST_F(MP4MediaParserTest, SeekPrerollFromSttsDuration) {
   // HE-AAC has 2048 PCM samples per frame.
   EXPECT_EQ(2 * 2048 * 1000000000ull / 48000,
             SeekPrerollNs(FOURCC_mp4a, /*timescale=*/48000,
-                          /*roll_distance=*/-2, /*stts_duration=*/2048,
+                          /*roll_distances=*/{-2}, /*stts_duration=*/2048,
                           /*trex_duration=*/0));
 }
 
 TEST_F(MP4MediaParserTest, SeekPrerollFromTrexDuration) {
   EXPECT_EQ(2 * 2048 * 1000000000ull / 48000,
             SeekPrerollNs(FOURCC_mp4a, /*timescale=*/48000,
-                          /*roll_distance=*/-2, /*stts_duration=*/0,
+                          /*roll_distances=*/{-2}, /*stts_duration=*/0,
                           /*trex_duration=*/2048));
 }
 
 TEST_F(MP4MediaParserTest, SeekPrerollWithUnknownDuration) {
   EXPECT_EQ(2 * 1024 * 1000000000ull / 48000,
             SeekPrerollNs(FOURCC_mp4a, /*timescale=*/48000,
-                          /*roll_distance=*/-2, /*stts_duration=*/0,
+                          /*roll_distances=*/{-2}, /*stts_duration=*/0,
                           /*trex_duration=*/0));
 }
 
 TEST_F(MP4MediaParserTest, SeekPrerollFromOldOpusRollDistance) {
   // Old packager versions wrote the roll distance in PCM samples.
   EXPECT_EQ(80000000u, SeekPrerollNs(FOURCC_Opus, /*timescale=*/1000000,
-                                     /*roll_distance=*/-3840,
+                                     /*roll_distances=*/{-3840},
                                      /*stts_duration=*/0,
                                      /*trex_duration=*/20000));
 }
 
+TEST_F(MP4MediaParserTest, SeekPrerollOfOpusWithSeveralRollDistances) {
+  EXPECT_EQ(80000000u,
+            SeekPrerollNs(FOURCC_Opus, /*timescale=*/48000,
+                          /*roll_distances=*/{-4, -8}, /*stts_duration=*/960,
+                          /*trex_duration=*/0));
+}
+
+TEST_F(MP4MediaParserTest, SeekPrerollOfOpusWithoutRollDistance) {
+  EXPECT_EQ(80000000u, SeekPrerollNs(FOURCC_Opus, /*timescale=*/48000,
+                                     /*roll_distances=*/{}, /*stts_duration=*/0,
+                                     /*trex_duration=*/960));
+}
+
 TEST_F(MP4MediaParserTest, RollDistanceWithZeroTimescaleFails) {
   EXPECT_EQ(0u, SeekPrerollNs(FOURCC_Opus, /*timescale=*/0,
-                              /*roll_distance=*/-4, /*stts_duration=*/960,
+                              /*roll_distances=*/{-4}, /*stts_duration=*/960,
                               /*trex_duration=*/0));
 }
 

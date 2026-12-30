@@ -87,8 +87,17 @@ Status Segmenter::Initialize(
       edit_list_offset = edit_list.edits.front().media_time;
     }
 
-    fragmenters_[i].reset(
-        new Fragmenter(streams[i], &moof_->tracks[i], edit_list_offset));
+    int16_t roll_distance = 0;
+    for (const SampleGroupDescription& description :
+         moov_->tracks[i]
+             .media.information.sample_table.sample_group_descriptions) {
+      if (description.grouping_type == FOURCC_roll)
+        roll_distance =
+            description.audio_roll_recovery_entries[0].roll_distance;
+    }
+
+    fragmenters_[i].reset(new Fragmenter(streams[i], &moof_->tracks[i],
+                                         edit_list_offset, roll_distance));
   }
 
   // Choose the first stream if there is no VIDEO.
