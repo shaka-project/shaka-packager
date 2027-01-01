@@ -1320,6 +1320,30 @@ TEST_F(BoxDefinitionsTest, OpusSampleEntry) {
   ASSERT_EQ(entry, entry_readback);
 }
 
+// OpusHead is little endian and dOps is big endian, see
+// https://github.com/shaka-project/shaka-packager/issues/1627.
+TEST_F(BoxDefinitionsTest, OpusSpecificByteOrder) {
+  // PreSkip 312, InputSampleRate 48000, OutputGain -256.
+  const std::vector<uint8_t> kOpusHead = {
+      'O',  'p',  'u',  's',  'H',  'e',  'a',  'd',  0x01, 0x02,
+      0x38, 0x01, 0x80, 0xbb, 0x00, 0x00, 0x00, 0xff, 0x00};
+  const std::vector<uint8_t> kOpusSpecificBox = {
+      0x00, 0x00, 0x00, 0x13, 'd',  'O',  'p',  's',  0x00, 0x02,
+      0x01, 0x38, 0x00, 0x00, 0xbb, 0x80, 0xff, 0x00, 0x00};
+
+  OpusSpecific dops;
+  dops.opus_identification_header = kOpusHead;
+  dops.Write(this->buffer_.get());
+  EXPECT_EQ(kOpusSpecificBox, std::vector<uint8_t>(this->buffer_->Buffer(),
+                                                   this->buffer_->Buffer() +
+                                                       this->buffer_->Size()));
+
+  OpusSpecific dops_readback;
+  ASSERT_TRUE(ReadBack(&dops_readback));
+  EXPECT_EQ(kOpusHead, dops_readback.opus_identification_header);
+  EXPECT_EQ(312u, dops_readback.preskip);
+}
+
 TEST_F(BoxDefinitionsTest, IAMFSampleEntry) {
   AudioSampleEntry entry;
   entry.format = FOURCC_iamf;

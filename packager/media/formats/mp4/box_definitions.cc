@@ -69,6 +69,25 @@ bool IsIvSizeValid(uint8_t per_sample_iv_size) {
          per_sample_iv_size == 16;
 }
 
+// Size of the fields that OpusHead (after its magic signature) and dOps have in
+// common: Version (1 byte), OutputChannelCount (1), PreSkip (2),
+// InputSampleRate (4), OutputGain (2) and ChannelMappingFamily (1). An optional
+// channel mapping table of single bytes follows.
+const size_t kMinOpusHeaderFieldsSize = 11u;
+
+// OpusHead and dOps have the same fields in the same order, but OpusHead stores
+// them in little endian (RFC 7845 section 5.1) and dOps in big endian. Converts
+// |fields|, which starts at Version, from one to the other. A header that is
+// too short to hold all the fields is left as it is.
+void SwapOpusHeaderFieldsByteOrder(std::vector<uint8_t>* fields) {
+  if (fields->size() < kMinOpusHeaderFieldsSize)
+    return;
+  const auto begin = fields->begin();
+  std::reverse(begin + 2, begin + 4);   // PreSkip
+  std::reverse(begin + 4, begin + 8);   // InputSampleRate
+  std::reverse(begin + 8, begin + 10);  // OutputGain
+}
+
 // Default values to construct the following fields in ddts box. Values are set
 // according to FFMPEG.
 // bit(2) FrameDuration; // 3 = 4096
@@ -1961,12 +1980,12 @@ bool OpusSpecific::ReadWriteInternal(BoxBuffer* buffer) {
   RCHECK(ReadWriteHeaderInternal(buffer));
   if (buffer->Reading()) {
     std::vector<uint8_t> data;
-    const int kMinOpusSpecificBoxDataSize = 11;
-    RCHECK(buffer->BytesLeft() >= kMinOpusSpecificBoxDataSize);
+    RCHECK(buffer->BytesLeft() >= kMinOpusHeaderFieldsSize);
     RCHECK(buffer->ReadWriteVector(&data, buffer->BytesLeft()));
-    preskip = data[2] + (data[3] << 8);
+    preskip = (data[2] << 8) | data[3];
+    SwapOpusHeaderFieldsByteOrder(&data);
 
-    // https://tools.ietf.org/html/draft-ietf-codec-oggopus-06#section-5
+    // https://tools.ietf.org/html/rfc7845#section-5.1
     BufferWriter writer;
     writer.AppendInt(FOURCC_Opus);
     writer.AppendInt(FOURCC_Head);
@@ -1976,17 +1995,19 @@ bool OpusSpecific::ReadWriteInternal(BoxBuffer* buffer) {
     writer.AppendVector(data);
     writer.SwapBuffer(&opus_identification_header);
   } else {
-    // https://tools.ietf.org/html/draft-ietf-codec-oggopus-06#section-5
+    // https://tools.ietf.org/html/rfc7845#section-5.1
     // The first 8 bytes is "magic signature".
     const size_t kOpusMagicSignatureSize = 8u;
     DCHECK_GT(opus_identification_header.size(), kOpusMagicSignatureSize);
+    std::vector<uint8_t> data(
+        opus_identification_header.begin() + kOpusMagicSignatureSize,
+        opus_identification_header.end());
+    SwapOpusHeaderFieldsByteOrder(&data);
     // https://www.opus-codec.org/docs/opus_in_isobmff.html
     // The version field shall be set to 0.
     const uint8_t kOpusSpecificBoxVersion = 0;
-    buffer->writer()->AppendInt(kOpusSpecificBoxVersion);
-    buffer->writer()->AppendArray(
-        &opus_identification_header[kOpusMagicSignatureSize + 1],
-        opus_identification_header.size() - kOpusMagicSignatureSize - 1);
+    data[0] = kOpusSpecificBoxVersion;
+    buffer->writer()->AppendVector(data);
   }
   return true;
 }
